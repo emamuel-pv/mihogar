@@ -1,0 +1,29 @@
+# Mi Hogar — contexto para Claude
+
+App de economía del hogar para la mamá de Emanuel (Cali, Colombia), en pesos (COP). Es una adaptación de YouWallet (`C:\Claude Projects\YouWallet`). Publicada con GitHub Pages en https://emamuel-pv.github.io/mihogar/ (repo `emamuel-pv/mihogar`, rama `main`, carpeta raíz).
+
+Responde siempre en español de Colombia, claro y directo. La usuaria final no es técnica: textos sencillos y amables.
+
+## Cómo está hecha
+
+- App: un solo `index.html` (HTML + CSS + JS sin frameworks ni build). Mismo estilo "carbón + cobre" que YouWallet.
+- **Inicio de sesión obligatorio** (correo y contraseña con Supabase Auth). Sin sesión solo se ve la pantalla de entrada. Al cerrar sesión (o si la sesión vence) se borra la copia local (`clearLocal()`).
+- Datos: copia local en IndexedDB (base `mihogar`, store `kv`) + sincronización con la tabla `hogar_registros` (mismo formato que `registros` de YouWallet: `user_id`, `coll`, `id`, `data` jsonb, `deleted`, `updated_at`).
+- Supabase: **el mismo proyecto de YouWallet** (`nhaxqqujbtxqurftyoex`); todo lo de Mi Hogar empieza por `hogar_`. Las migraciones de `supabase/migrations/` se aplican **a mano** en el SQL Editor (la integración de GitHub de ese proyecto es del repo youwallet).
+- Colecciones: `accounts`, `txns`, `cats`, `budgets`, `goals`, `debts`, `bills` y `settings`. Se quitó la pestaña Clientes de YouWallet.
+- Pestañas: Inicio (panel con gráficas: flujo 6 meses, en qué se va la plata, con qué se pagó, deudas y tarjetas), Movimientos, Planear (presupuestos, metas, deudas con abonos), Agenda.
+
+## Bot de Telegram
+
+- Función de Supabase `supabase/functions/hogar-telegram/index.ts` (Deno), con `verify_jwt = false`.
+- Recibe notas de voz o texto, Gemini (`GEMINI_MODEL`, por defecto `gemini-3.5-flash-lite`) devuelve JSON con los movimientos y la función los guarda en `hogar_registros` con `via: "telegram"`. Tipos: gasto, ingreso, abono_deuda (agrega `{d, amt, tid}` a `payments` de la deuda y un movimiento), pago_tarjeta y transferencia. Cada respuesta trae botón "Deshacer" (`u:<id>`).
+- Comandos: `/resumen`, `/saldos`, `/deudas`, `/ayuda`.
+- Vincular: la app crea un código en `hogar_telegram_codes` (15 min); el bot recibe `/start CODIGO` y guarda `hogar_telegram (chat_id → user_id)`.
+- Secretos de la función: `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY` (y opcional `GEMINI_MODEL`). El secreto del webhook se deriva del token. Para conectar el webhook se abre `…/functions/v1/hogar-telegram?setup=1`.
+- El nombre del bot está en la constante `TG_BOT` de `index.html`.
+
+## Antes de subir cambios
+
+1. Revisa la sintaxis del script (extrae el `<script>` y corre `node --check`). Para la función: `npx deno check supabase/functions/hogar-telegram/index.ts`.
+2. Sube el número de `CACHE` en `sw.js` (ahora `mihogar-v1`).
+3. Commit y push a `main`. Si cambias la función, vuelve a desplegarla en Supabase.

@@ -1,0 +1,5 @@
+# Proyecto de Supabase compartido con YouWallet (nhaxqqujbtxqurftyoex). Las tablas de Mi Hogar empiezan por hogar_.
+project_id = "mihogar"
+
+[functions.hogar-telegram]
+verify_jwt = false
