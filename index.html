@@ -1512,7 +1512,7 @@ function viewTelegram(){
   const link = t.code ? `https://t.me/${TG_BOT}?start=${t.code}` : "";
   return header("Telegram", "Ajustes", "settings-home") + `<div class="stack">
     <div class="card stack" style="gap:8px"><h3>Registra gastos con la voz</h3>
-      <p class="small" style="margin:0">Mándale una nota de voz o un mensaje al bot <b>@${esc(TG_BOT)}</b> y queda anotado aquí. Por ejemplo:</p>
+      <p class="small" style="margin:0">Mándale una nota de voz, una foto de la factura o un mensaje al bot <b>@${esc(TG_BOT)}</b> y queda anotado aquí. Por ejemplo:</p>
       <ul class="small" style="margin:0;padding-left:18px"><li>“Gasté 85 mil en el mercado con la tarjeta”</li><li>“Pagué la luz, 120 mil en efectivo”</li><li>“Abono de 200 mil a la deuda de Carlos”</li><li>“Me llegó la pensión, un millón ochocientos a la cuenta de ahorros”</li></ul>
       <p class="small muted" style="margin:0">El bot responde con lo que entendió y un botón para deshacer si se equivocó. También puedes escribirle /resumen, /saldos o /deudas.</p>
     </div>
@@ -1541,7 +1541,7 @@ function viewSettings(){
   if (s === "telegram") return viewTelegram();
   return header("Ajustes", "", "settings-back") + `<div class="stack">
     <div class="list">
-      ${[["cuentas","Cuentas","Bancos, Nequi, Daviplata, efectivo y tarjetas"],["categorias","Categorías","Crea categorías y subcategorías"],["telegram","Telegram","Registrar gastos con notas de voz"],["nube","Mi cuenta", SYNC.session.user.email],["seguridad","Seguridad y datos","PIN, copias de seguridad, exportar, borrar"],["iphone","Ponerla en el celular","Agregarla a la pantalla de inicio"]].map(([k,t,d]) => `<button class="item" data-act="open-settings" data-s="${k}"><div class="grow"><div class="t">${t}</div><div class="s">${esc(d)}</div></div><span class="muted">›</span></button>`).join("")}
+      ${[["cuentas","Cuentas","Bancos, Nequi, Daviplata, efectivo y tarjetas"],["categorias","Categorías","Crea categorías y subcategorías"],["telegram","Telegram","Registrar gastos con notas de voz o fotos"],["nube","Mi cuenta", SYNC.session.user.email],["seguridad","Seguridad y datos","PIN, copias de seguridad, exportar, borrar"],["iphone","Ponerla en el celular","Agregarla a la pantalla de inicio"]].map(([k,t,d]) => `<button class="item" data-act="open-settings" data-s="${k}"><div class="grow"><div class="t">${t}</div><div class="s">${esc(d)}</div></div><span class="muted">›</span></button>`).join("")}
     </div>
     <div class="card stack"><h3>Alertas</h3><label class="f">Avisarme si el saldo previsto baja de<input class="inp amt num" id="st-min" inputmode="numeric" value="${S.settings.minBalance ? dots(S.settings.minBalance) : ""}" placeholder="$ 0"></label><button class="btn" data-act="st-save">Guardar</button></div>
   </div>`;

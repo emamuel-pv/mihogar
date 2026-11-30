@@ -1,5 +1,5 @@
 // Mi Hogar — bot de Telegram.
-// Recibe notas de voz o mensajes ("gasté 50 mil en el mercado con la tarjeta"),
+// Recibe notas de voz, fotos de facturas o mensajes ("gasté 50 mil en el mercado con la tarjeta"),
 // los entiende con Gemini y los guarda en hogar_registros con el mismo formato que usa la app.
 //
 // Secretos (Supabase → Edge Functions → Secrets):
@@ -125,7 +125,7 @@ function context(d: Data) {
   return `Hoy es ${todayCO()} (Colombia).\n\nCUENTAS (id | nombre | tipo):\n${accs}\n\nCATEGORÍAS (id | nombre | gasto/ingreso):\n${cats}\n\nDEUDAS (id | nombre | dirección | saldo):\n${debts}`;
 }
 
-const SYSTEM = `Eres el asistente de las cuentas de una casa en Colombia. Recibes una nota de voz o un mensaje de una señora que lleva los gastos del hogar y lo conviertes en movimientos.
+const SYSTEM = `Eres el asistente de las cuentas de una casa en Colombia. Recibes una nota de voz, una foto de una factura o un mensaje de una señora que lleva los gastos del hogar y lo conviertes en movimientos.
 Reglas:
 - Montos en pesos colombianos. "50 mil" = 50000, "un millón doscientos" = 1200000, "cien lucas" = 100000, "dos palos" = 2000000.
 - Un mensaje puede traer varios movimientos ("20 mil de pan y 35 mil de gas" son dos gastos).
@@ -135,12 +135,25 @@ Reglas:
 - Elige la categoría más específica que encaje (subcategoría si existe). Ejemplos: luz/agua/gas → Servicios; arroz, carne, verduras, supermercado → Mercado.
 - fecha: hoy, salvo que diga "ayer", "el lunes", "el 5", etc.
 - nota: corta y clara, en español, con mayúscula inicial ("Mercado en el D1", "Recibo de la luz").
-- Si no hay monto o el mensaje no es sobre plata, deja movimientos vacío y escribe en "pregunta" algo corto y amable.`;
+- Si no hay monto o el mensaje no es sobre plata, deja movimientos vacío y escribe en "pregunta" algo corto y amable.
+Fotos de facturas, tirillas o recibos:
+- Registra UN solo gasto por el TOTAL a pagar (no cada producto), salvo que el texto que acompaña la foto diga otra cosa.
+- nota: el nombre del negocio o del servicio ("Mercado en el D1", "Recibo de la luz Emcali").
+- Categoría según lo que se compró (supermercado → Mercado, droguería → Salud, recibo de servicios → la subcategoría de Servicios).
+- fecha: la de la factura si se ve y no es futura; si no, hoy. En recibos de servicios por pagar, usa hoy.
+- Si la factura muestra cómo se pagó (efectivo, tarjeta crédito/débito, Nequi), úsalo para cuentaId. El texto que acompaña la foto manda sobre lo que diga la factura.
+- transcripcion: un resumen corto de lo que se ve, por ejemplo "Factura de D1 por $85.400".
+- Si la foto no es una factura o no se lee el total, deja movimientos vacío y pide en "pregunta" el valor.`;
 
-async function interpret(d: Data, input: { text?: string; audio?: { b64: string; mime: string } }) {
+type Media = { b64: string; mime: string; kind: "audio" | "imagen" };
+
+async function interpret(d: Data, input: { text?: string; media?: Media }) {
   const parts: Rec[] = [{ text: context(d) }];
-  if (input.audio) parts.push({ inline_data: { mime_type: input.audio.mime, data: input.audio.b64 } }, { text: "Esta es la nota de voz." });
-  else parts.push({ text: `Mensaje: ${input.text}` });
+  if (input.media) {
+    parts.push({ inline_data: { mime_type: input.media.mime, data: input.media.b64 } });
+    parts.push({ text: input.media.kind === "audio" ? "Esta es la nota de voz." : "Esta es la foto de una factura o recibo." });
+    if (input.text) parts.push({ text: `Texto que la acompaña: ${input.text}` });
+  } else parts.push({ text: `Mensaje: ${input.text}` });
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY },
@@ -262,7 +275,7 @@ function deudas(d: Data) {
   const ds = d.debts.map((x) => `${x.dir === "medeben" ? "➕ Te debe" : "➖"} ${x.name}: ${money(Math.max(0, debtBalance(x)))}`);
   return `📌 Deudas\n${[...cards, ...ds].join("\n") || "No hay deudas registradas."}`;
 }
-const AYUDA = `Mándame una nota de voz o escríbeme lo que gastaste. Por ejemplo:
+const AYUDA = `Mándame una nota de voz, una foto de la factura o escríbeme lo que gastaste. Por ejemplo:
 • "Gasté 85 mil en el mercado con la tarjeta"
 • "Pagué la luz, 120 mil en efectivo"
 • "Abono de 200 mil a la deuda de Carlos"
@@ -318,27 +331,35 @@ async function handle(u: Rec) {
   if (/^\/deudas?\b/.test(text)) return say(chat, deudas(await loadData(uid)));
 
   const voice = msg.voice || msg.audio;
-  if (!voice && !text) return say(chat, "Mándame una nota de voz o un mensaje de texto con el gasto.");
+  // Foto normal (Telegram manda varios tamaños: el último es el más grande) o imagen enviada como archivo.
+  const imgDoc = msg.document && /^image\/(jpeg|png|webp|heic|heif)$/.test(msg.document.mime_type || "") ? msg.document : null;
+  const photo = Array.isArray(msg.photo) && msg.photo.length ? msg.photo[msg.photo.length - 1] : imgDoc;
+  if (!voice && !photo && !text) return say(chat, "Mándame una nota de voz, una foto de la factura o un mensaje de texto con el gasto.");
   if (voice && (voice.duration || 0) > 120) return say(chat, "La nota es muy larga. Mándame notas de menos de 2 minutos.");
+  if (photo && (photo.file_size || 0) > 15e6) return say(chat, "La foto es muy pesada. Mándala como foto normal (no como archivo).");
 
   await tg("sendChatAction", { chat_id: chat, action: "typing" });
-  let audio: { b64: string; mime: string } | undefined;
-  if (voice) {
-    const f = await tg("getFile", { file_id: voice.file_id });
-    if (!f.ok) return say(chat, "No pude descargar la nota de voz. Intenta otra vez.");
+  let media: Media | undefined;
+  const src = voice || photo;
+  if (src) {
+    const f = await tg("getFile", { file_id: src.file_id });
+    if (!f.ok) return say(chat, voice ? "No pude descargar la nota de voz. Intenta otra vez." : "No pude descargar la foto. Intenta otra vez.");
     const bin = new Uint8Array(await (await fetch(`https://api.telegram.org/file/bot${BOT}/${f.result.file_path}`)).arrayBuffer());
-    audio = { b64: encodeBase64(bin), mime: voice.mime_type || "audio/ogg" };
+    media = voice
+      ? { b64: encodeBase64(bin), mime: voice.mime_type || "audio/ogg", kind: "audio" }
+      : { b64: encodeBase64(bin), mime: imgDoc?.mime_type || "image/jpeg", kind: "imagen" };
   }
+  const icon = voice ? "🎙️" : "📷";
 
   const d = await loadData(uid);
   let r;
-  try { r = await interpret(d, audio ? { audio } : { text }); }
+  try { r = await interpret(d, media ? { media, text } : { text }); }
   catch (e) { console.error(e); return say(chat, "Uy, no pude entender el mensaje en este momento. Intenta de nuevo en un ratico."); }
 
   const movs = Array.isArray(r.movimientos) ? r.movimientos.slice(0, 10) : [];
-  if (!movs.length) return say(chat, (voice && r.transcripcion ? `🎙️ “${r.transcripcion}”\n\n` : "") + (r.pregunta || "No encontré ningún gasto o ingreso en el mensaje. ¿Cuánto fue y en qué?"));
+  if (!movs.length) return say(chat, (media && r.transcripcion ? `${icon} “${r.transcripcion}”\n\n` : "") + (r.pregunta || "No encontré ningún gasto o ingreso en el mensaje. ¿Cuánto fue y en qué?"));
 
-  if (voice && r.transcripcion) await say(chat, `🎙️ “${r.transcripcion}”`);
+  if (media && r.transcripcion) await say(chat, `${icon} “${r.transcripcion}”`);
   for (const m of movs) {
     const res = await apply(uid, d, m);
     if ("error" in res) await say(chat, `⚠️ ${res.error}`);

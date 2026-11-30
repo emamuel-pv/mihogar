@@ -1,10 +1,10 @@
 # Mi Hogar
 
-Las cuentas de la casa en pesos colombianos: gastos, ingresos, deudas, abonos, tarjetas y efectivo, con un panel de gráficas. Se registran gastos desde la app o mandando una nota de voz a un bot de Telegram.
+Las cuentas de la casa en pesos colombianos: gastos, ingresos, deudas, abonos, tarjetas y efectivo, con un panel de gráficas. Se registran gastos desde la app o mandando una nota de voz o una foto de la factura a un bot de Telegram.
 
 - App: https://emamuel-pv.github.io/mihogar/ (se entra con correo y contraseña; cada cuenta solo ve sus datos).
 - Datos: Supabase (tablas `hogar_*`, protegidas con RLS). Nada de datos personales va en este repositorio.
-- Bot: función de Supabase `hogar-telegram` + Gemini para entender los audios.
+- Bot: función de Supabase `hogar-telegram` + Gemini para entender los audios y las fotos de facturas.
 
 ## Qué incluye
 
