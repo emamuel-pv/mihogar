@@ -1488,7 +1488,7 @@ async function payEvent(key){
 }
 
 /* ---------- telegram ---------- */
-const TG_BOT = "MiHogarCasaBot";
+const TG_BOT = "MiHogarCuentasBot";
 async function tgLoad(){
   UI.tg = { ...(UI.tg || {}), loading:true, err:"" };
   try { UI.tg.links = await (await sbFetch("/rest/v1/hogar_telegram?select=chat_id,nombre,created_at&order=created_at.asc")).json(); }
