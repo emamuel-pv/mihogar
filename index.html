@@ -888,7 +888,12 @@ async function boot(){
   if (S.settings && S.settings.pin) UI.locked = true;
   render();
   try { if (navigator.storage && navigator.storage.persist){ S.persisted = await navigator.storage.persist(); } } catch {}
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(reg => {
+    // Si la app quedó abierta en el celular, al volver a ella revisa si hay versión nueva y recarga una sola vez.
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); });
+    let reloaded = false; const hadCtrl = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadCtrl && !reloaded && !document.querySelector(".sheet")){ reloaded = true; location.reload(); } });
+  }).catch(() => {});
   queueSync(0);
   authFromLink();
 }

@@ -26,5 +26,5 @@ Responde siempre en español de Colombia, claro y directo. La usuaria final no e
 ## Antes de subir cambios
 
 1. Revisa la sintaxis del script (extrae el `<script>` y corre `node --check`). Para la función: `npx deno check supabase/functions/hogar-telegram/index.ts`.
-2. Sube el número de `CACHE` en `sw.js` (ahora `mihogar-v6`).
+2. Sube el número de `CACHE` en `sw.js` (ahora `mihogar-v7`).
 3. Commit y push a `main`. Si cambias la función, vuelve a desplegarla en Supabase.
