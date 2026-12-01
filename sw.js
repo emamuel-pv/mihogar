@@ -1,7 +1,7 @@
 // Mi Hogar: modo sin conexión.
 // La app primero intenta la red (para recibir actualizaciones) y, si no hay internet, usa la copia guardada.
 // Tus datos NO pasan por aquí: viven en tu cuenta (Supabase) y en IndexedDB.
-const CACHE = "mihogar-v5";
+const CACHE = "mihogar-v6";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png"];
 
 self.addEventListener("install", e => {

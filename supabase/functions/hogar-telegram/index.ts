@@ -83,11 +83,24 @@ function accBalance(d: Data, a: Rec) {
 // Ahorros y cadenas viven en goals (kind "ahorro" | "cadena"); amt > 0 sale de la cuenta, amt < 0 vuelve.
 const goalSaved = (g: Rec) => (g.moves || []).reduce((s: number, m: Rec) => s + (Number(m.amt) || 0), 0);
 const lastCycle = (g: Rec) => (g.cycles || [])[(g.cycles || []).length - 1] || null;
+const shiftMonth = (key: string, n: number) => { const [y, m] = key.split("-").map(Number); const t = y * 12 + (m - 1) + n; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}`; };
+// El mes en que le dan la plata no paga cuota: una cadena de N meses tiene N − 1 cuotas (igual que en la app).
+const cycleNeed = (c: Rec) => (c.months > 1 ? c.months - 1 : 1);
 function cyclePaid(g: Rec, c: Rec) {
   const paid = (g.moves || []).filter((m: Rec) => m.c === c.id && m.amt > 0).reduce((s: number, m: Rec) => s + (Number(m.amt) || 0), 0);
-  return { paid, n: c.cuota > 0 ? Math.min(c.months, Math.floor(paid / c.cuota + 1e-9)) : 0 };
+  // Mismo reparto por meses que cycleSlots() de la app, para saber cuál es el próximo mes por pagar.
+  const months = Array.from({ length: c.months }, (_, i) => shiftMonth(c.start, i));
+  const st: string[] = months.map(() => ""), later: string[] = [];
+  for (const m of (g.moves || []).filter((x: Rec) => x.c === c.id)) {
+    const k = m.amt > 0 ? "paid" : "recv";
+    if (k === "recv" && (st.includes("recv") || later.includes("recv"))) continue;
+    const i = months.indexOf(m.m || (m.d ? String(m.d).slice(0, 7) : ""));
+    if (i >= 0 && !st[i]) st[i] = k; else later.push(k);
+  }
+  for (const k of later) { const i = st.indexOf(""); if (i >= 0) st[i] = k; }
+  const next = st.indexOf("");
+  return { paid, need: cycleNeed(c), n: c.cuota > 0 ? Math.min(cycleNeed(c), Math.floor(paid / c.cuota + 1e-9)) : 0, next: next >= 0 ? months[next] : null, months };
 }
-const shiftMonth = (key: string, n: number) => { const [y, m] = key.split("-").map(Number); const t = y * 12 + (m - 1) + n; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}`; };
 const debtBalance = (x: Rec) => (Number(x.initial) || 0) - (x.payments || []).reduce((s: number, p: Rec) => s + (Number(p.amt) || 0), 0);
 function catName(d: Data, id: string) {
   const c = d.cats.find((x) => x.id === id);
@@ -132,7 +145,7 @@ function context(d: Data) {
   }).join("\n") || "(sin categorías)";
   const debts = d.debts.filter((x) => debtBalance(x) > 0).map((x) => `- ${x.id} | ${x.name} | ${x.dir === "medeben" ? "me deben" : "yo debo"} | saldo ${Math.round(debtBalance(x))}`).join("\n") || "(sin deudas)";
   const saves = d.goals.map((g) => {
-    if (g.kind === "cadena") { const c = lastCycle(g); return `- ${g.id} | ${g.name} | cadena${c ? ` | cuota ${c.cuota} al mes, ${cyclePaid(g, c).n} de ${c.months} cuotas pagadas, le dan ${c.pot}` : ""}`; }
+    if (g.kind === "cadena") { const c = lastCycle(g); return `- ${g.id} | ${g.name} | cadena${c ? ` | cuota ${c.cuota} al mes, ${cyclePaid(g, c).n} de ${cycleNeed(c)} cuotas pagadas, le dan ${c.pot}` : ""}`; }
     return `- ${g.id} | ${g.name} | ${g.kind === "ahorro" ? "ahorro" : "meta"} | guardado ${Math.round(goalSaved(g))}`;
   }).join("\n") || "(sin ahorros)";
   return `Hoy es ${todayCO()} (Colombia).\n\nCUENTAS (id | nombre | tipo):\n${accs}\n\nCATEGORÍAS (id | nombre | gasto/ingreso):\n${cats}\n\nDEUDAS (id | nombre | dirección | saldo):\n${debts}\n\nAHORROS, CADENAS Y METAS (id | nombre | tipo | detalle):\n${saves}`;
@@ -252,14 +265,17 @@ async function apply(uid: string, d: Data, m: Rec): Promise<{ text: string; tid:
     const c = g.kind === "cadena" ? lastCycle(g) : null;
     const tid = newId();
     const mv: Rec = { d: date, amt: out ? amount : -amount, tid, ...(acc ? { acc: acc.id } : {}) };
-    if (c) Object.assign(mv, { c: c.id, t: out ? "cuota" : "retiro" }, out ? { m: shiftMonth(c.start, cyclePaid(g, c).n) } : {});
+    if (c) {
+      const p0 = cyclePaid(g, c), ym = date.slice(0, 7);
+      Object.assign(mv, { c: c.id, t: out ? "cuota" : "retiro" }, out ? (p0.next ? { m: p0.next } : {}) : (p0.months.includes(ym) ? { m: ym } : {}));
+    }
     const ng = { ...g, moves: [...(g.moves || []), mv].slice(-300) };
     await save(uid, "goals", ng); Object.assign(g, ng);
     const accLine = acc ? `\n${out ? "Desde" : "Entró a"} ${acc.name} · ${when}\nQueda en ${acc.name}: ${money(accBalance(d, acc))}` : ` · ${when}`;
     if (c) {
       const p = cyclePaid(g, c);
       return { tid, text: out
-        ? `🔗 Cuota de ${g.name}: ${money(amount)}\nVas en ${p.n} de ${c.months} cuotas${accLine}`
+        ? `🔗 Cuota de ${g.name}: ${money(amount)}\nVas en ${p.n} de ${p.need} cuotas${accLine}`
         : `🔗 Te dieron la plata de ${g.name}: ${money(amount)}${accLine}` };
     }
     return { tid, text: `🐷 ${out ? "Guardaste" : "Sacaste"} ${money(amount)} ${out ? "en" : "de"} ${g.name}\nAhora hay ${money(goalSaved(g))}${accLine}` };
@@ -312,7 +328,7 @@ function saldos(d: Data) {
     return a.type === "credito" ? `💳 ${a.name}: debes ${money(Math.max(0, -b))}` : `• ${a.name}: ${money(b)}`;
   });
   const saves = d.goals.filter((g) => g.kind === "ahorro").map((g) => `🐷 ${g.name}: ${money(goalSaved(g))}`);
-  const chains = d.goals.filter((g) => g.kind === "cadena").map((g) => { const c = lastCycle(g); return c ? `🔗 ${g.name}: ${cyclePaid(g, c).n} de ${c.months} cuotas de ${money(c.cuota)}` : `🔗 ${g.name}`; });
+  const chains = d.goals.filter((g) => g.kind === "cadena").map((g) => { const c = lastCycle(g); return c ? `🔗 ${g.name}: ${cyclePaid(g, c).n} de ${cycleNeed(c)} cuotas de ${money(c.cuota)}` : `🔗 ${g.name}`; });
   return `💵 Saldos\n${lines.join("\n") || "No hay cuentas."}${saves.length || chains.length ? `\n\nAhorros y cadenas\n${[...saves, ...chains].join("\n")}` : ""}`;
 }
 function deudas(d: Data) {

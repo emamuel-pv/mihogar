@@ -11,7 +11,7 @@ Responde siempre en español de Colombia, claro y directo. La usuaria final no e
 - Datos: copia local en IndexedDB (base `mihogar`, store `kv`) + sincronización con la tabla `hogar_registros` (mismo formato que `registros` de YouWallet: `user_id`, `coll`, `id`, `data` jsonb, `deleted`, `updated_at`).
 - Supabase: **el mismo proyecto de YouWallet** (`nhaxqqujbtxqurftyoex`); todo lo de Mi Hogar empieza por `hogar_`. Las migraciones de `supabase/migrations/` se aplican **a mano** en el SQL Editor (la integración de GitHub de ese proyecto es del repo youwallet).
 - Colecciones: `accounts`, `txns`, `cats`, `budgets`, `goals`, `debts`, `bills` y `settings`. Se quitó la pestaña Clientes de YouWallet.
-- Ahorros y cadenas (Planear → Ahorros) se guardan en `goals` con `kind: "ahorro"` o `"cadena"`; usan los mismos `moves` de las metas (`amt` > 0 sale de la cuenta, < 0 vuelve). La cadena tiene `cycles: [{id, start "YYYY-MM", months, cuota, pot}]` y sus movimientos llevan `c` (ciclo) y `t` ("cuota" | "retiro"). Los movimientos con `d: null` son anteriores a la app y no tienen cuenta.
+- Ahorros y cadenas (Planear → Ahorros) se guardan en `goals` con `kind: "ahorro"` o `"cadena"`; usan los mismos `moves` de las metas (`amt` > 0 sale de la cuenta, < 0 vuelve). La cadena tiene `cycles: [{id, start "YYYY-MM", months, cuota, pot}]` y sus movimientos llevan `c` (ciclo) y `t` ("cuota" | "retiro"). Los movimientos con `d: null` son anteriores a la app y no tienen cuenta. El mes en que le dan la plata no paga cuota: una cadena de N meses tiene N − 1 cuotas (`cycleNeed`), y `cycleSlots` reparte cuotas y retiro por meses (mismo cálculo en el bot).
 - Pestañas: Inicio (panel con gráficas: flujo 6 meses, en qué se va la plata, con qué se pagó, deudas y tarjetas), Movimientos, Planear (presupuestos, metas, deudas con abonos), Agenda.
 
 ## Bot de Telegram
@@ -26,5 +26,5 @@ Responde siempre en español de Colombia, claro y directo. La usuaria final no e
 ## Antes de subir cambios
 
 1. Revisa la sintaxis del script (extrae el `<script>` y corre `node --check`). Para la función: `npx deno check supabase/functions/hogar-telegram/index.ts`.
-2. Sube el número de `CACHE` en `sw.js` (ahora `mihogar-v5`).
+2. Sube el número de `CACHE` en `sw.js` (ahora `mihogar-v6`).
 3. Commit y push a `main`. Si cambias la función, vuelve a desplegarla en Supabase.
