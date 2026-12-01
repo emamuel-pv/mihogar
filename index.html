@@ -385,7 +385,23 @@ function avgMonthlySpend(n = 3){
 function debtBalance(d){ return (Number(d.initial) || 0) - (d.payments || []).reduce((s,p) => s + (Number(p.amt) || 0), 0); }
 function goalSaved(g){ return (g.moves || []).reduce((s,m) => s + (Number(m.amt) || 0), 0); }
 /* Lo apartado en metas que salió de tus cuentas (ya no cuenta en el saldo disponible). */
-function goalsReserved(){ let r = 0; for (const g of S.goals) for (const m of g.moves || []) if (m.acc) r += Number(m.amt) || 0; return r; }
+function goalsReserved(){ let r = 0; for (const g of S.goals){ let x = 0; for (const m of g.moves || []) if (m.acc) x += Number(m.amt) || 0; r += Math.max(0, x); } return r; }
+/* Ahorros y cadenas viven en la colección goals (kind "ahorro" o "cadena"): sus movimientos usan el mismo
+   formato de las metas ({d, amt, acc}; amt > 0 sale de la cuenta, amt < 0 vuelve a ella), así los saldos no cambian de lógica.
+   Cadena: cycles [{id, start "YYYY-MM", months, cuota, pot}] y cada movimiento lleva c (id del ciclo) y t ("cuota" | "retiro"). */
+const isSaving = g => g.kind === "ahorro" || g.kind === "cadena";
+const monthsBetween = (a, b) => { const [ya, ma] = a.split("-").map(Number), [yb, mb] = b.split("-").map(Number); return (yb - ya) * 12 + (mb - ma); };
+const chainCycle = g => (g.cycles || [])[(g.cycles || []).length - 1] || null;
+function cycleStats(g, c){
+  const moves = (g.moves || []).filter(m => m.c === c.id);
+  const paid = moves.filter(m => m.amt > 0).reduce((s,m) => s + (Number(m.amt) || 0), 0);
+  const received = moves.filter(m => m.amt < 0).reduce((s,m) => s - (Number(m.amt) || 0), 0);
+  const total = c.cuota * c.months, nPaid = c.cuota > 0 ? Math.min(c.months, Math.floor(paid / c.cuota + 1e-9)) : 0;
+  const end = shiftMonth(c.start, c.months - 1), cm = curMonth();
+  const due = cm < c.start ? 0 : Math.min(c.months, monthsBetween(c.start, cm) + 1);
+  return { moves, paid, received, total, nPaid, end, due, behind: Math.max(0, due - nPaid), left: Math.max(0, total - paid), potLeft: Math.max(0, (Number(c.pot) || 0) - received), done: nPaid >= c.months, over: cm > end };
+}
+const mvDate = m => m.d ? fmtDate(m.d) : "Antes de usar la app";
 const goalWhere = g => g.saveAcc ? (accById(g.saveAcc)?.name || "Cuenta eliminada") : (g.saveWhere || "");
 const savingAccounts = () => activeAccounts().filter(a => a.type !== "credito");
 const srcOptions = sel => savingAccounts().map(a => `<option value="${a.id}" ${sel === a.id ? "selected" : ""}>${esc(a.name)} · ${money(accBalance(a))}</option>`).join("");
@@ -997,7 +1013,7 @@ function viewHome(){
     <div class="hero">
       <div class="eyebrow">Saldo disponible</div>
       <div class="big num">${money(t.disponible)}</div>
-      ${goalsReserved() > 0 ? `<button data-act="goto-goals" class="small" style="opacity:.85;margin-top:2px">+ <span class="num">${money(goalsReserved())}</span> apartado en metas ›</button>` : ""}
+      ${goalsReserved() > 0 ? `<button data-act="goto-goals" class="small" style="opacity:.85;margin-top:2px">+ <span class="num">${money(goalsReserved())}</span> apartado en ${S.goals.some(isSaving) ? "ahorros" : "metas"} ›</button>` : ""}
       <div class="sub">
         <button data-act="oblig"><div>Después de obligaciones</div><div class="num" style="font-weight:500;font-size:16px;margin-top:2px">${money(after)}</div></button>
         <button data-act="goto-debts" style="text-align:right"><div>Deudas pendientes</div><div class="num" style="font-weight:500;font-size:16px;margin-top:2px">${money(t.deudas)}</div></button>
@@ -1247,9 +1263,9 @@ async function saveTxn(id){
 /* ---------- planear ---------- */
 function viewPlan(){
   const p = UI.plan;
-  return header("Planear", "Presupuestos, metas y deudas") + `<div class="stack">
-    <div class="seg" role="group" aria-label="Sección">${[["presupuestos","Presupuestos"],["metas","Metas"],["deudas","Deudas"]].map(([k,l]) => `<button data-act="plan" data-v="${k}" aria-pressed="${p === k}">${l}</button>`).join("")}</div>
-    ${p === "presupuestos" ? viewBudgets() : p === "metas" ? viewGoals() : viewDebts()}
+  return header("Planear", "Presupuestos, ahorros, metas y deudas") + `<div class="stack">
+    <div class="seg" role="group" aria-label="Sección">${[["presupuestos","Presupuestos"],["ahorros","Ahorros"],["metas","Metas"],["deudas","Deudas"]].map(([k,l]) => `<button data-act="plan" data-v="${k}" aria-pressed="${p === k}">${l}</button>`).join("")}</div>
+    ${p === "presupuestos" ? viewBudgets() : p === "ahorros" ? viewSavings() : p === "metas" ? viewGoals() : viewDebts()}
   </div>`;
 }
 function viewBudgets(){
@@ -1282,8 +1298,9 @@ function budgetForm(b = {}){
 
 function viewGoals(){
   let h = `<div class="row between wrap"><p class="muted small grow">Define cuánto quieres juntar y para cuándo.</p><div class="row"><button class="btn small" data-act="new-efund">Fondo de emergencia</button><button class="btn small primary" data-act="new-goal">Nueva meta</button></div></div>`;
-  if (!S.goals.length) return h + `<div class="card flat empty">Aún no tienes metas. Un buen primer paso es un fondo de emergencia de 3 a 6 meses de gastos.</div>`;
-  const list = [...S.goals].sort((a,b) => (b.kind === "emergencia") - (a.kind === "emergencia") || (a.deadline || "9").localeCompare(b.deadline || "9"));
+  const goals = S.goals.filter(g => !isSaving(g));
+  if (!goals.length) return h + `<div class="card flat empty">Aún no tienes metas. Un buen primer paso es un fondo de emergencia de 3 a 6 meses de gastos.</div>`;
+  const list = [...goals].sort((a,b) => (b.kind === "emergencia") - (a.kind === "emergencia") || (a.deadline || "9").localeCompare(b.deadline || "9"));
   h += `<div class="list">` + list.map(g => { const s = goalStats(g); return `<button class="item" data-act="goal" data-id="${g.id}" style="flex-direction:column;align-items:stretch;gap:6px"><div class="row between"><span class="t">${esc(g.name)}</span>${g.kind === "emergencia" ? `<span class="pill info">Emergencia</span>` : s.late ? `<span class="pill warn">Atrasada</span>` : s.pct >= 1 ? `<span class="pill ok">Lograda</span>` : ""}</div><div class="bar ok"><i style="width:${s.pct*100}%"></i></div>${goalWhere(g) ? `<div class="small muted" style="text-align:left">Ahorrando en ${esc(goalWhere(g))}</div>` : ""}<div class="row between small muted"><span class="num">${money(s.saved)} de ${money(s.target)}</span><span>${s.pct >= 1 ? "¡Completa!" : s.needMonth ? `${money(s.needMonth)}/mes` : s.eta ? `Llegas ${fmtDate(s.eta)}` : "Sin fecha"}</span></div></button>`; }).join("") + `</div>`;
   return h;
 }
@@ -1309,6 +1326,8 @@ function goalForm(g = {}){
 }
 function goalDetail(id){
   const g = S.goals.find(x => x.id === id); if (!g) return closeSheet();
+  if (g.kind === "ahorro") return savingDetail(g);
+  if (g.kind === "cadena") return chainDetail(g);
   const s = goalStats(g);
   const baseAmt = Number(g.plan) || Math.round(s.rate) || Math.round((s.needMonth || s.left / 12));
   openSheet(g.name, `<div class="stack">
@@ -1324,14 +1343,14 @@ function goalDetail(id){
       <div class="grid2"><button class="btn primary" data-act="gm-add" data-id="${g.id}" data-sign="1">Aportar</button><button class="btn" data-act="gm-add" data-id="${g.id}" data-sign="-1">Retirar</button></div>
     </div>
     <div class="card stack" style="gap:8px"><h3>Simular</h3><label class="f">Si aporto al mes<input class="inp amt num" id="gs-amt" inputmode="numeric" value="${baseAmt ? dots(baseAmt) : ""}"></label><div id="gs-out">${goalSim(s, baseAmt)}</div></div>
-    ${(g.moves || []).length ? `<h3>Historial</h3><p class="small muted" style="margin:0">Toca un movimiento para cambiar la cuenta o borrarlo.</p><div class="list">${g.moves.map((m, i) => [m, i]).reverse().slice(0, 30).map(([m, i]) => `<button class="item" data-act="gm-move" data-id="${g.id}" data-i="${i}"><div class="grow"><div class="t">${m.amt > 0 ? "Aporte" : "Retiro"}</div><div class="s">${fmtDate(m.d)} · ${m.acc ? `${m.amt > 0 ? "desde" : "a"} ${esc(accById(m.acc)?.name || "cuenta eliminada")}` : "no afectó tus cuentas"}</div></div><div class="amt ${m.amt > 0 ? "pos" : "neg"}">${m.amt > 0 ? "+" : "−"}${money(Math.abs(m.amt))}</div></button>`).join("")}</div>` : ""}
+    ${movesHistory(g, (g.moves || []).map((m, i) => [m, i]))}
     <button class="btn block" data-act="goal-edit" data-id="${g.id}">Editar meta</button>
   </div>`, r => { const inp = r.querySelector("#gs-amt"); inp.addEventListener("input", () => { r.querySelector("#gs-out").innerHTML = goalSim(goalStats(g), parseAmt(inp.value)); }); });
 }
 function goalMoveSheet(id, i){
   const g = S.goals.find(x => x.id === id), m = g && (g.moves || [])[i]; if (!m) return;
-  openSheet(m.amt > 0 ? "Aporte a la meta" : "Retiro de la meta", `<div class="stack">
-    <div class="row between"><span class="muted">${fmtDate(m.d)}</span><b class="num">${money(Math.abs(m.amt))}</b></div>
+  openSheet(moveLabel(g, m), `<div class="stack">
+    <div class="row between"><span class="muted">${mvDate(m)}</span><b class="num">${money(Math.abs(m.amt))}</b></div>
     <label class="f">${m.amt > 0 ? "Salió de" : "Volvió a"}<select class="inp" id="gmv-acc"><option value="">Ninguna cuenta (no afecta mis saldos)</option>${srcOptions(m.acc || "")}</select></label>
     <button class="btn primary block" data-act="gmv-save" data-id="${id}" data-i="${i}">Guardar</button>
     <button class="btn danger block" data-act="gmv-del" data-id="${id}" data-i="${i}">Borrar este movimiento</button>
@@ -1343,6 +1362,139 @@ function goalSim(s, monthly){
   const rows = [0.75, 1, 1.5].map(f => { const m = Math.round(monthly * f); if (!m) return null; const months = s.left / m; const d = addDays(today(), Math.ceil(months * 30.44)); return { f, m, months, d }; }).filter(Boolean);
   if (!rows.length) return `<p class="muted small">Escribe un aporte mensual para ver la fecha.</p>`;
   return `<div class="tablewrap"><table><thead><tr><th>Aporte / mes</th><th>Meses</th><th>Llegas</th></tr></thead><tbody>${rows.map(r => `<tr${r.f === 1 ? ' style="font-weight:700"' : ""}><td class="num">${money(r.m)}</td><td class="num">${Math.ceil(r.months)}</td><td>${fmtDate(r.d)}${s.target && r.d > (s.deadline || "9999") ? "" : ""}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+/* ---------- ahorros y cadenas ---------- */
+const fmtMon = key => new Intl.DateTimeFormat("es-CO",{month:"short"}).format(parseISO(key + "-01")).replace(/\./g,"");
+function moveLabel(g, m){
+  if (g.kind === "cadena") return m.amt > 0 ? `Cuota${m.m ? " de " + fmtMon(m.m) : ""}` : "Te dieron la plata";
+  if (g.kind === "ahorro") return m.amt > 0 ? "Metiste" : "Sacaste";
+  return m.amt > 0 ? "Aporte" : "Retiro";
+}
+function movesHistory(g, list){
+  if (!list.length) return "";
+  return `<h3>Historial</h3><p class="small muted" style="margin:0">Toca un movimiento para cambiar la cuenta o borrarlo.</p><div class="list">${[...list].reverse().slice(0, 30).map(([m, i]) => `<button class="item" data-act="gm-move" data-id="${g.id}" data-i="${i}"><div class="grow"><div class="t">${moveLabel(g, m)}</div><div class="s">${mvDate(m)} · ${m.acc ? `${m.amt > 0 ? "desde" : "a"} ${esc(accById(m.acc)?.name || "cuenta eliminada")}` : "no afectó tus cuentas"}</div></div>${g.kind === "cadena"
+    ? `<div class="amt ${m.amt < 0 ? "pos" : ""}">${m.amt < 0 ? "+" : "−"}${money(Math.abs(m.amt))}</div>`
+    : `<div class="amt ${m.amt > 0 ? "pos" : "neg"}">${m.amt > 0 ? "+" : "−"}${money(Math.abs(m.amt))}</div>`}</button>`).join("")}</div>`;
+}
+function chainStatus(g){
+  const c = chainCycle(g); if (!c) return { txt: "Sin ciclo", cls: "" };
+  const s = cycleStats(g, c);
+  if (s.done) return { txt: s.potLeft > 0 ? "Falta que te den la plata" : "Ciclo terminado", cls: s.potLeft > 0 ? "warn" : "ok" };
+  if (s.behind > 0) return { txt: s.behind === 1 ? `Cuota de ${fmtMon(shiftMonth(c.start, s.nPaid))} pendiente` : `${s.behind} cuotas pendientes`, cls: "warn" };
+  if (curMonth() < c.start) return { txt: `Empieza en ${fmtMon(c.start)}`, cls: "info" };
+  return { txt: "Al día", cls: "ok" };
+}
+function viewSavings(){
+  const list = S.goals.filter(isSaving).sort((a,b) => (a.kind > b.kind) - (a.kind < b.kind) || byName(a,b));
+  let h = `<div class="row between wrap"><p class="muted small grow">Plata guardada aparte y cadenas.</p><button class="btn small primary" data-act="new-saving">Nuevo</button></div>`;
+  if (!list.length) return h + `<div class="card flat empty">Aún no tienes ahorros ni cadenas. Toca <b>Nuevo</b> para crear uno.</div>`;
+  return h + `<div class="list">` + list.map(g => {
+    if (g.kind === "ahorro") return `<button class="item" data-act="goal" data-id="${g.id}"><div class="dot tr">A</div><div class="grow"><div class="t">${esc(g.name)}</div><div class="s">Ahorro</div></div><div class="amt">${money(goalSaved(g))}</div></button>`;
+    const c = chainCycle(g), s = c && cycleStats(g, c), st = chainStatus(g);
+    return `<button class="item" data-act="goal" data-id="${g.id}"><div class="dot tr">C</div><div class="grow"><div class="t">${esc(g.name)}</div><div class="s">${c ? `Cadena · ${money(c.cuota)}/mes · ${s.nPaid} de ${c.months} cuotas` : "Cadena"}</div></div><span class="pill ${st.cls}">${esc(st.txt)}</span></button>`;
+  }).join("") + `</div>`;
+}
+const monthsOpts = sel => Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${Number(sel) === n ? "selected" : ""}>${n} ${n === 1 ? "mes" : "meses"}</option>`).join("");
+/* Campos de un ciclo de cadena (se usan al crear la cadena, al editarla y al empezar un ciclo nuevo). */
+function cycleFields(c = {}, isNew = true){
+  return `<div class="grid2">
+      <label class="f">¿De cuántos meses?<select class="inp" id="sv-months">${monthsOpts(c.months || 6)}</select></label>
+      <label class="f">Mes en que empieza<input class="inp" type="month" id="sv-start" value="${c.start || curMonth()}"></label>
+    </div>
+    <div class="grid2">
+      <label class="f">Cuota de cada mes<input class="inp amt num" id="sv-cuota" inputmode="numeric" placeholder="$ 0" value="${c.cuota ? dots(c.cuota) : ""}"></label>
+      <label class="f">Plata que te van a dar<input class="inp amt num" id="sv-pot" inputmode="numeric" placeholder="Cuota × meses" value="${c.pot ? dots(c.pot) : ""}"></label>
+    </div>
+    ${isNew ? `<div class="grid2">
+      <label class="f">Cuotas que ya pagaste<select class="inp" id="sv-prev">${Array.from({ length: 12 }, (_, i) => `<option value="${i}">${i}</option>`).join("")}</select></label>
+      <label class="f">¿Ya te dieron la plata?<select class="inp" id="sv-got"><option value="no">Todavía no</option><option value="si">Sí, ya me la dieron</option></select></label>
+    </div><p class="small muted" style="margin:0">Las cuotas ya pagadas y la plata que ya te dieron se anotan sin mover tus cuentas.</p>` : ""}`;
+}
+function readCycle(){
+  const months = Number(val("sv-months")) || 6, cuota = amtVal("sv-cuota"), start = val("sv-start") || curMonth();
+  if (!cuota) { toast("Escribe la cuota de cada mes."); return null; }
+  if (!/^\d{4}-\d{2}$/.test(start)) { toast("Elige el mes en que empieza."); return null; }
+  return { months, cuota, pot: amtVal("sv-pot") || cuota * months, start };
+}
+function savingForm(g = {}){
+  const kind = g.kind || "ahorro", c = g.id ? chainCycle(g) || {} : {};
+  openSheet(g.id ? (kind === "cadena" ? "Editar cadena" : "Editar ahorro") : "Nuevo ahorro o cadena", `<div class="stack">
+    ${g.id ? "" : `<div class="seg" role="group" aria-label="Tipo"><button type="button" data-v="ahorro" aria-pressed="true" class="sv-k">Ahorro</button><button type="button" data-v="cadena" aria-pressed="false" class="sv-k">Cadena</button></div>`}
+    <input type="hidden" id="sv-kind" value="${kind}">
+    <label class="f">Nombre<input class="inp" id="sv-name" value="${esc(g.name || "")}" placeholder="${kind === "cadena" ? "Ej. Cadena de la oficina" : "Ej. Ahorro para diciembre"}"></label>
+    <div id="sv-ah" style="${kind === "ahorro" && !g.id ? "" : "display:none"}" class="stack">
+      <p class="small muted" style="margin:0">Un ahorro no tiene monto final: solo guardas plata ahí cuando quieras.</p>
+      <div class="grid2">
+        <label class="f">¿Ya tienes algo guardado?<input class="inp amt num" id="sv-init" inputmode="numeric" placeholder="$ 0"></label>
+        <label class="f">¿Lo resto de una cuenta?<select class="inp" id="sv-init-acc"><option value="">No, ya estaba aparte</option>${srcOptions("")}</select></label>
+      </div>
+    </div>
+    <div id="sv-ca" style="${kind === "cadena" ? "" : "display:none"}" class="stack">${cycleFields(c, !g.id)}</div>
+    <button class="btn primary block" data-act="sv-save" data-id="${g.id || ""}">Guardar</button>
+    ${g.id ? `<button class="btn danger block" data-act="sv-del" data-id="${g.id}">Eliminar ${kind === "cadena" ? "cadena" : "ahorro"}</button><p class="small muted" style="margin:0">Si lo eliminas, sus movimientos dejan de afectar tus cuentas.</p>` : ""}
+  </div>`, r => {
+    r.querySelectorAll(".sv-k").forEach(b => b.addEventListener("click", () => {
+      const k = b.dataset.v; r.querySelector("#sv-kind").value = k;
+      r.querySelectorAll(".sv-k").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+      r.querySelector("#sv-ah").style.display = k === "ahorro" ? "" : "none";
+      r.querySelector("#sv-ca").style.display = k === "cadena" ? "" : "none";
+      r.querySelector("#sv-name").placeholder = k === "cadena" ? "Ej. Cadena de la oficina" : "Ej. Ahorro para diciembre";
+    }));
+  });
+}
+function cycleForm(g){
+  const last = chainCycle(g) || {};
+  const start = last.start ? [shiftMonth(last.start, last.months), curMonth()].sort()[1] : curMonth();
+  openSheet("Nuevo ciclo", `<div class="stack">
+    <p class="small muted" style="margin:0">Elige cuánto vas a dar al mes, de cuántos meses es y cuánto te van a dar en este ciclo.</p>
+    ${cycleFields({ months: last.months, cuota: last.cuota, pot: last.pot, start }, false)}
+    <button class="btn primary block" data-act="ch-cycle-save" data-id="${g.id}">Empezar ciclo</button>
+    <button class="btn block" data-act="goal" data-id="${g.id}">Volver</button>
+  </div>`);
+}
+function savingDetail(g){
+  openSheet(g.name, `<div class="stack">
+    <div class="card"><span class="eyebrow">Guardado</span><div class="num" style="font-size:26px;font-weight:600">${money(goalSaved(g))}</div></div>
+    <div class="card stack" style="gap:10px">
+      <input class="inp amt num" id="gm-amt" inputmode="numeric" placeholder="Monto" aria-label="Monto">
+      <label class="f">Cuenta (de dónde sale o a dónde vuelve)<select class="inp" id="gm-acc">${srcOptions(savingAccounts()[0]?.id)}</select></label>
+      <div class="grid2"><button class="btn primary" data-act="gm-add" data-id="${g.id}" data-sign="1">Meter plata</button><button class="btn" data-act="gm-add" data-id="${g.id}" data-sign="-1">Sacar plata</button></div>
+    </div>
+    ${movesHistory(g, (g.moves || []).map((m, i) => [m, i]))}
+    <button class="btn block" data-act="sv-edit" data-id="${g.id}">Editar ahorro</button>
+  </div>`);
+}
+function chainDetail(g){
+  const c = chainCycle(g);
+  if (!c) return cycleForm(g);
+  const s = cycleStats(g, c), st = chainStatus(g);
+  const months = Array.from({ length: c.months }, (_, i) => shiftMonth(c.start, i));
+  const accSel = (id, sel) => `<select class="inp" id="${id}"><option value="">Ninguna (no afecta mis cuentas)</option>${srcOptions(sel)}</select>`;
+  const past = (g.cycles || []).slice(0, -1).reverse().map(pc => { const ps = cycleStats(g, pc); return `<div class="item"><div class="grow"><div class="t">${fmtMon(pc.start)} ${pc.start.slice(0,4)} – ${fmtMon(ps.end)} ${ps.end.slice(0,4)}</div><div class="s">${ps.nPaid} de ${pc.months} cuotas de ${money(pc.cuota)}</div></div><div class="amt">${ps.received ? "Recibido " + money(ps.received) : ""}</div></div>`; }).join("");
+  const idxMoves = (g.moves || []).map((m, i) => [m, i]).filter(([m]) => m.c === c.id);
+  openSheet(g.name, `<div class="stack">
+    <div class="card">
+      <div class="row between"><span class="eyebrow">Ciclo ${fmtMonth(c.start)} – ${fmtMonth(s.end)}</span><span class="pill ${st.cls}">${esc(st.txt)}</span></div>
+      <div class="num" style="font-size:26px;font-weight:600">${s.nPaid} de ${c.months} cuotas</div>
+      <div class="bar ok" style="margin:8px 0"><i style="width:${c.months ? s.nPaid / c.months * 100 : 0}%"></i></div>
+      <div class="small muted">Cuota de <b class="num">${money(c.cuota)}</b> al mes · te dan <b class="num">${money(c.pot)}</b></div>
+      <div class="small" style="margin-top:6px">${s.received > 0 ? `✅ Ya te dieron <b class="num">${money(s.received)}</b>${s.potLeft > 0 ? ` · faltan ${money(s.potLeft)}` : ""}` : "Todavía no te han dado la plata"}</div>
+      <div class="row wrap" style="gap:6px;margin-top:10px">${months.map((k, i) => `<span class="pill ${i < s.nPaid ? "ok" : k <= curMonth() ? "warn" : ""}">${fmtMon(k)} ${i < s.nPaid ? "✓" : ""}</span>`).join("")}</div>
+    </div>
+    ${s.done ? "" : `<div class="card stack" style="gap:10px"><h3>Pagar cuota</h3>
+      <input class="inp amt num" id="ch-pay-amt" inputmode="numeric" value="${dots(Math.min(c.cuota, s.left))}" aria-label="Valor de la cuota">
+      <label class="f">¿De dónde salió?${accSel("ch-pay-acc", savingAccounts()[0]?.id)}</label>
+      <button class="btn primary" data-act="ch-pay" data-id="${g.id}">Pagar cuota de ${fmtMon(shiftMonth(c.start, s.nPaid))}</button></div>`}
+    ${s.potLeft > 0 ? `<div class="card stack" style="gap:10px"><h3>Retirar (me dieron la plata)</h3>
+      <input class="inp amt num" id="ch-get-amt" inputmode="numeric" value="${dots(s.potLeft)}" aria-label="Plata que te dieron">
+      <label class="f">¿A dónde entró?${accSel("ch-get-acc", savingAccounts()[0]?.id)}</label>
+      <button class="btn" data-act="ch-get" data-id="${g.id}">Registrar que me dieron la plata</button></div>` : ""}
+    ${s.done || s.over ? `<button class="btn primary block" data-act="ch-cycle" data-id="${g.id}">Empezar nuevo ciclo</button>` : ""}
+    ${movesHistory(g, idxMoves)}
+    ${past ? `<h3>Ciclos anteriores</h3><div class="list">${past}</div>` : ""}
+    <button class="btn block" data-act="sv-edit" data-id="${g.id}">Editar cadena</button>
+  </div>`);
 }
 
 function viewDebts(){
@@ -1732,7 +1884,45 @@ document.addEventListener("click", async e => {
     case "gm-move": goalMoveSheet(id, Number(el.dataset.i)); break;
     case "gmv-save": { const g = S.goals.find(x => x.id === id), i = Number(el.dataset.i); if (!g || !g.moves[i]) break; const acc = val("gmv-acc"); const moves = g.moves.map((m, j) => { if (j !== i) return m; const { acc: _old, ...rest } = m; return acc ? { ...rest, acc } : rest; }); if (await safe(() => put("goals", { ...g, moves }), "Movimiento actualizado")) setTimeout(() => goalDetail(id), 60); break; }
     case "gmv-del": arm(el, async () => { const g = S.goals.find(x => x.id === id), i = Number(el.dataset.i); if (!g || !g.moves[i]) return; const moves = g.moves.filter((_, j) => j !== i); if (await safe(() => put("goals", { ...g, moves }), "Movimiento borrado")) setTimeout(() => goalDetail(id), 60); }); break;
-    case "goto-goals": UI.settings = null; UI.tab = "plan"; UI.plan = "metas"; render(); window.scrollTo(0,0); break;
+    case "goto-goals": UI.settings = null; UI.tab = "plan"; UI.plan = S.goals.some(isSaving) ? "ahorros" : "metas"; render(); window.scrollTo(0,0); break;
+
+    case "new-saving": savingForm(); break;
+    case "sv-edit": savingForm(S.goals.find(g => g.id === id)); break;
+    case "sv-del": arm(el, async () => { if (await safe(() => del("goals", id), "Eliminado")) closeSheet(); }); break;
+    case "sv-save": {
+      const ex = id ? S.goals.find(g => g.id === id) : null;
+      const name = val("sv-name").trim(); if (!name) return toast("Escribe un nombre.");
+      const kind = ex ? ex.kind : val("sv-kind");
+      const g = { ...(ex || { moves:[], createdAt: Date.now() }), name, kind };
+      if (kind === "ahorro"){
+        if (!ex){ const init = amtVal("sv-init"), acc = val("sv-init-acc"); if (init) g.moves = [{ d: today(), amt: init, ...(acc ? { acc } : {}) }]; }
+      } else {
+        const cy = readCycle(); if (!cy) return;
+        const cycles = [...(g.cycles || [])];
+        if (ex && cycles.length) cycles[cycles.length - 1] = { ...cycles[cycles.length - 1], ...cy };
+        else {
+          const c = { id: newId(), ...cy }; cycles.push(c);
+          const n = Math.min(cy.months, Number(val("sv-prev")) || 0);
+          const moves = Array.from({ length: n }, (_, i) => ({ d: null, amt: cy.cuota, c: c.id, t: "cuota", m: shiftMonth(cy.start, i) }));
+          if (val("sv-got") === "si") moves.push({ d: null, amt: -cy.pot, c: c.id, t: "retiro" });
+          g.moves = moves;
+        }
+        g.cycles = cycles;
+      }
+      if (await safe(() => put("goals", g), kind === "cadena" ? "Cadena guardada" : "Ahorro guardado")) closeSheet();
+      break;
+    }
+    case "ch-cycle": cycleForm(S.goals.find(g => g.id === id)); break;
+    case "ch-cycle-save": { const g = S.goals.find(x => x.id === id); const cy = readCycle(); if (!g || !cy) break; if (await safe(() => put("goals", { ...g, cycles: [...(g.cycles || []), { id: newId(), ...cy }] }), "Nuevo ciclo creado")) setTimeout(() => goalDetail(id), 60); break; }
+    case "ch-pay": case "ch-get": {
+      const g = S.goals.find(x => x.id === id), c = g && chainCycle(g); if (!c) break;
+      const pay = act === "ch-pay", amt = amtVal(pay ? "ch-pay-amt" : "ch-get-amt"), acc = val(pay ? "ch-pay-acc" : "ch-get-acc");
+      if (!amt) return toast("Escribe el valor.");
+      const s = cycleStats(g, c);
+      const mv = { d: today(), amt: pay ? amt : -amt, c: c.id, t: pay ? "cuota" : "retiro", ...(pay ? { m: shiftMonth(c.start, s.nPaid) } : {}), ...(acc ? { acc } : {}) };
+      if (await safe(() => put("goals", { ...g, moves: [...(g.moves || []), mv].slice(-300) }), pay ? "Cuota registrada" : "Listo, quedó registrado que te dieron la plata")) setTimeout(() => goalDetail(id), 60);
+      break;
+    }
 
     case "new-debt": debtForm(); break;
     case "debt": debtDetail("debt", id); break;

@@ -80,6 +80,14 @@ function accBalance(d: Data, a: Rec) {
   for (const g of d.goals) for (const m of g.moves || []) if (m.acc === a.id) b -= Number(m.amt) || 0;
   return b;
 }
+// Ahorros y cadenas viven en goals (kind "ahorro" | "cadena"); amt > 0 sale de la cuenta, amt < 0 vuelve.
+const goalSaved = (g: Rec) => (g.moves || []).reduce((s: number, m: Rec) => s + (Number(m.amt) || 0), 0);
+const lastCycle = (g: Rec) => (g.cycles || [])[(g.cycles || []).length - 1] || null;
+function cyclePaid(g: Rec, c: Rec) {
+  const paid = (g.moves || []).filter((m: Rec) => m.c === c.id && m.amt > 0).reduce((s: number, m: Rec) => s + (Number(m.amt) || 0), 0);
+  return { paid, n: c.cuota > 0 ? Math.min(c.months, Math.floor(paid / c.cuota + 1e-9)) : 0 };
+}
+const shiftMonth = (key: string, n: number) => { const [y, m] = key.split("-").map(Number); const t = y * 12 + (m - 1) + n; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}`; };
 const debtBalance = (x: Rec) => (Number(x.initial) || 0) - (x.payments || []).reduce((s: number, p: Rec) => s + (Number(p.amt) || 0), 0);
 function catName(d: Data, id: string) {
   const c = d.cats.find((x) => x.id === id);
@@ -98,12 +106,13 @@ const SCHEMA = {
       items: {
         type: "OBJECT",
         properties: {
-          tipo: { type: "STRING", enum: ["gasto", "ingreso", "abono_deuda", "pago_tarjeta", "transferencia"] },
+          tipo: { type: "STRING", enum: ["gasto", "ingreso", "abono_deuda", "pago_tarjeta", "transferencia", "aporte_ahorro", "retiro_ahorro"] },
           monto: { type: "INTEGER", description: "Pesos colombianos, número entero" },
           cuentaId: { type: "STRING", description: "id de la cuenta de donde sale (o a donde entra si es ingreso); vacío si no se sabe" },
           cuentaDestinoId: { type: "STRING", description: "id de la cuenta destino (tarjeta que se paga o transferencia); vacío si no aplica" },
           categoriaId: { type: "STRING", description: "id de la categoría o subcategoría más específica; vacío si no aplica" },
           deudaId: { type: "STRING", description: "id de la deuda si es un abono; vacío si no aplica" },
+          ahorroId: { type: "STRING", description: "id del ahorro, cadena o meta (lista AHORROS) si es aporte_ahorro o retiro_ahorro; vacío si no aplica" },
           nota: { type: "STRING", description: "Descripción corta, 2 a 6 palabras" },
           fecha: { type: "STRING", description: "YYYY-MM-DD" },
         },
@@ -122,7 +131,11 @@ function context(d: Data) {
     return `- ${c.id} | ${p ? p.name + " > " : ""}${c.name} | ${c.kind}`;
   }).join("\n") || "(sin categorías)";
   const debts = d.debts.filter((x) => debtBalance(x) > 0).map((x) => `- ${x.id} | ${x.name} | ${x.dir === "medeben" ? "me deben" : "yo debo"} | saldo ${Math.round(debtBalance(x))}`).join("\n") || "(sin deudas)";
-  return `Hoy es ${todayCO()} (Colombia).\n\nCUENTAS (id | nombre | tipo):\n${accs}\n\nCATEGORÍAS (id | nombre | gasto/ingreso):\n${cats}\n\nDEUDAS (id | nombre | dirección | saldo):\n${debts}`;
+  const saves = d.goals.map((g) => {
+    if (g.kind === "cadena") { const c = lastCycle(g); return `- ${g.id} | ${g.name} | cadena${c ? ` | cuota ${c.cuota} al mes, ${cyclePaid(g, c).n} de ${c.months} cuotas pagadas, le dan ${c.pot}` : ""}`; }
+    return `- ${g.id} | ${g.name} | ${g.kind === "ahorro" ? "ahorro" : "meta"} | guardado ${Math.round(goalSaved(g))}`;
+  }).join("\n") || "(sin ahorros)";
+  return `Hoy es ${todayCO()} (Colombia).\n\nCUENTAS (id | nombre | tipo):\n${accs}\n\nCATEGORÍAS (id | nombre | gasto/ingreso):\n${cats}\n\nDEUDAS (id | nombre | dirección | saldo):\n${debts}\n\nAHORROS, CADENAS Y METAS (id | nombre | tipo | detalle):\n${saves}`;
 }
 
 const SYSTEM = `Eres el asistente de las cuentas de una casa en Colombia. Recibes una nota de voz, una foto de una factura o un mensaje de una señora que lleva los gastos del hogar y lo conviertes en movimientos.
@@ -132,6 +145,9 @@ Reglas:
 - tipo: "gasto" (compró o pagó algo, también con tarjeta de crédito), "ingreso" (le llegó plata), "abono_deuda" (abonó o pagó a una deuda de la lista DEUDAS; si la deuda es "me deben", es cuando le pagan a ella), "pago_tarjeta" (pagó la tarjeta de crédito desde una cuenta o efectivo), "transferencia" (pasó plata entre sus cuentas, o sacó del cajero = de banco a efectivo).
 - Usa solo ids de las listas. Si dice "con la tarjeta" usa la cuenta de tipo credito que mejor coincida; "en efectivo" la de tipo efectivo. Si no dice con qué pagó, deja cuentaId vacío.
 - En pago_tarjeta, cuentaDestinoId es la tarjeta y cuentaId de dónde salió la plata.
+- "aporte_ahorro": metió o guardó plata en un ahorro o meta de la lista AHORROS, o pagó la cuota de una cadena ("metí 100 mil de Nequi al ahorro de diciembre", "pagué la cadena"). cuentaId = de dónde salió la plata. Si es la cuota de una cadena y no dice el valor, usa la cuota de la lista.
+- "retiro_ahorro": sacó plata de un ahorro o meta, o le dieron (le tocó) la plata de la cadena. cuentaId = a dónde entró la plata.
+- Una cadena, natillera o "san" son lo mismo. No confundas guardar en un ahorro (aporte_ahorro) con pasar plata entre cuentas (transferencia).
 - Elige la categoría más específica que encaje (subcategoría si existe). Ejemplos: luz/agua/gas → Servicios; arroz, carne, verduras, supermercado → Mercado.
 - fecha: hoy, salvo que diga "ayer", "el lunes", "el 5", etc.
 - nota: corta y clara, en español, con mayúscula inicial ("Mercado en el D1", "Recibo de la luz").
@@ -227,6 +243,27 @@ async function apply(uid: string, d: Data, m: Rec): Promise<{ text: string; tid:
     await save(uid, "debts", nd); Object.assign(debt, nd);
     return { tid, text: `✅ Abono a ${debt.name}: ${money(amount)}${acc ? ` (de ${acc.name})` : ""} · ${when}\n${medeben ? "Te falta por cobrar" : "Queda debiendo"}: ${money(Math.max(0, debtBalance(nd)))}` };
   }
+  if (m.tipo === "aporte_ahorro" || m.tipo === "retiro_ahorro") {
+    const g = d.goals.find((x) => x.id === m.ahorroId) || (d.goals.length === 1 ? d.goals[0] : null);
+    if (!g) return { error: "No supe a cuál ahorro o cadena. Créalo primero en la app (Planear → Ahorros) o dime el nombre." };
+    const out = m.tipo === "aporte_ahorro";
+    if (!out && g.kind !== "cadena" && amount > goalSaved(g)) return { error: `En ${g.name} solo hay ${money(goalSaved(g))}.` };
+    const acc = pickAcc(d, m.cuentaId, "nocredito");
+    const c = g.kind === "cadena" ? lastCycle(g) : null;
+    const tid = newId();
+    const mv: Rec = { d: date, amt: out ? amount : -amount, tid, ...(acc ? { acc: acc.id } : {}) };
+    if (c) Object.assign(mv, { c: c.id, t: out ? "cuota" : "retiro" }, out ? { m: shiftMonth(c.start, cyclePaid(g, c).n) } : {});
+    const ng = { ...g, moves: [...(g.moves || []), mv].slice(-300) };
+    await save(uid, "goals", ng); Object.assign(g, ng);
+    const accLine = acc ? `\n${out ? "Desde" : "Entró a"} ${acc.name} · ${when}\nQueda en ${acc.name}: ${money(accBalance(d, acc))}` : ` · ${when}`;
+    if (c) {
+      const p = cyclePaid(g, c);
+      return { tid, text: out
+        ? `🔗 Cuota de ${g.name}: ${money(amount)}\nVas en ${p.n} de ${c.months} cuotas${accLine}`
+        : `🔗 Te dieron la plata de ${g.name}: ${money(amount)}${accLine}` };
+    }
+    return { tid, text: `🐷 ${out ? "Guardaste" : "Sacaste"} ${money(amount)} ${out ? "en" : "de"} ${g.name}\nAhora hay ${money(goalSaved(g))}${accLine}` };
+  }
   return { error: "No entendí qué tipo de movimiento era." };
 }
 
@@ -241,6 +278,12 @@ async function undo(uid: string, tid: string) {
   for (const debt of d.debts) {
     if ((debt.payments || []).some((p: Rec) => p.tid === tid)) {
       await save(uid, "debts", { ...debt, payments: debt.payments.filter((p: Rec) => p.tid !== tid) });
+      found = true;
+    }
+  }
+  for (const g of d.goals) {
+    if ((g.moves || []).some((m: Rec) => m.tid === tid)) {
+      await save(uid, "goals", { ...g, moves: g.moves.filter((m: Rec) => m.tid !== tid) });
       found = true;
     }
   }
@@ -268,7 +311,9 @@ function saldos(d: Data) {
     const b = accBalance(d, a);
     return a.type === "credito" ? `💳 ${a.name}: debes ${money(Math.max(0, -b))}` : `• ${a.name}: ${money(b)}`;
   });
-  return `💵 Saldos\n${lines.join("\n") || "No hay cuentas."}`;
+  const saves = d.goals.filter((g) => g.kind === "ahorro").map((g) => `🐷 ${g.name}: ${money(goalSaved(g))}`);
+  const chains = d.goals.filter((g) => g.kind === "cadena").map((g) => { const c = lastCycle(g); return c ? `🔗 ${g.name}: ${cyclePaid(g, c).n} de ${c.months} cuotas de ${money(c.cuota)}` : `🔗 ${g.name}`; });
+  return `💵 Saldos\n${lines.join("\n") || "No hay cuentas."}${saves.length || chains.length ? `\n\nAhorros y cadenas\n${[...saves, ...chains].join("\n")}` : ""}`;
 }
 function deudas(d: Data) {
   const cards = activeAcc(d).filter((a) => a.type === "credito").map((a) => `💳 ${a.name}: ${money(Math.max(0, -accBalance(d, a)))}`);
@@ -280,6 +325,8 @@ const AYUDA = `Mándame una nota de voz, una foto de la factura o escríbeme lo 
 • "Pagué la luz, 120 mil en efectivo"
 • "Abono de 200 mil a la deuda de Carlos"
 • "Me llegó la pensión, un millón ochocientos"
+• "Metí 100 mil de Nequi al ahorro de diciembre"
+• "Pagué la cuota de la cadena"
 
 Comandos: /resumen (gastos del mes), /saldos, /deudas.`;
 

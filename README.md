@@ -10,6 +10,7 @@ Las cuentas de la casa en pesos colombianos: gastos, ingresos, deudas, abonos, t
 
 - Panel: saldo disponible, deudas, ingresos/gastos/ahorro del mes, flujo de 6 meses, en qué se va la plata, con qué se pagó (efectivo, tarjetas, banco) y avance de deudas y tarjetas.
 - Movimientos con categorías de la casa (mercado, servicios, arriendo, salud…).
+- Ahorros (sin monto final) y cadenas de 1 a 12 meses con ciclos, cuotas y retiro.
 - Deudas con abonos, tarjetas de crédito con cupo y pagos, presupuestos, metas y agenda de pagos.
 - Telegram: "Gasté 85 mil en el mercado con la tarjeta" → queda anotado, con botón para deshacer. Comandos `/resumen`, `/saldos`, `/deudas`.
 
