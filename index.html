@@ -784,7 +784,7 @@ async function loginPage(mode, btn){
 async function clearLocal(){
   for (const c of COLLS){ S[c] = []; await persist(c); }
   S.settings = null; await persist("settings");
-  UI.settings = null; UI.tab = "inicio"; UI.tg = null; UI.locked = false;
+  UI.settings = null; UI.tab = "inicio"; UI.tg = null; UI.beta = undefined; UI.locked = false;
 }
 function cloudSheet(mode = "login"){
   const up = mode === "signup";
@@ -922,7 +922,7 @@ function openSheet(title, html, mount){
   wireAmounts(r);
   if (mount) mount(r);
 }
-function closeSheet(){ $("#sheetRoot").innerHTML = ""; }
+function closeSheet(){ if (REC.ctx) recCancel(); $("#sheetRoot").innerHTML = ""; }
 function wireAmounts(root){
   root.querySelectorAll("input.amt").forEach(inp => {
     inp.addEventListener("input", () => { const v = parseAmt(inp.value); inp.value = v ? dots(v) : ""; });
@@ -935,6 +935,137 @@ function arm(btn, fn){
 }
 const val = id => { const e = document.getElementById(id); return e ? e.value : ""; };
 const amtVal = id => parseAmt(val(id));
+
+/* ============ asistente (beta): audio o foto de factura → mismo cerebro del bot de Telegram ============ */
+/* Solo lo ven las cuentas que están en la tabla hogar_beta (la función también lo revisa). */
+async function betaLoad(){
+  if (!SYNC.session || betaLoad.busy) return;
+  betaLoad.busy = true;
+  try { const rows = await (await sbFetch("/rest/v1/hogar_beta?select=user_id")).json(); UI.beta = rows.length > 0; }
+  catch { UI.beta = false; }
+  finally { betaLoad.busy = false; }
+  if (UI.beta && UI.tab === "inicio" && !UI.settings) render();
+}
+function assistantCard(){
+  return `<div class="card stack" style="gap:10px">
+    <div class="row between"><h3 style="margin:0">Asistente</h3><span class="pill info">Beta</span></div>
+    <p class="small muted" style="margin:0">Cuéntale el gasto en un audio o tómale foto a la factura y queda anotado.</p>
+    <div class="grid2"><button class="btn primary" data-act="as-rec">🎙️ Grabar audio</button><button class="btn" data-act="as-cam">📷 Foto de factura</button></div>
+    <input type="file" id="as-file" accept="image/*" capture="environment" hidden>
+  </div>`;
+}
+
+/* Grabación en WAV (16 kHz, mono): funciona igual en iPhone y Android y Gemini lo entiende sin conversiones. */
+const REC = { ctx:null, stream:null, src:null, node:null, chunks:[], rate:0, t0:0, timer:null };
+const REC_MAX = 90;
+async function recStart(){
+  if (REC.ctx) return;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC || !navigator.mediaDevices?.getUserMedia) return toast("Este teléfono no deja grabar desde la app.");
+  const ctx = new AC(); REC.ctx = ctx;  // se crea dentro del toque para que el iPhone lo permita
+  try { REC.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch { REC.ctx = null; ctx.close().catch(() => {}); return toast("Para grabar, permite el uso del micrófono."); }
+  if (REC.ctx !== ctx) { REC.stream.getTracks().forEach(t => t.stop()); return; }
+  await ctx.resume().catch(() => {});
+  REC.rate = ctx.sampleRate; REC.chunks = [];
+  REC.src = ctx.createMediaStreamSource(REC.stream);
+  REC.node = ctx.createScriptProcessor(4096, 1, 1);
+  REC.node.onaudioprocess = e => { REC.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+  REC.src.connect(REC.node); REC.node.connect(ctx.destination);
+  REC.t0 = Date.now();
+  openSheet("Grabando", `<div class="stack" style="align-items:center;text-align:center">
+    <div style="font-size:44px" aria-hidden="true">🎙️</div>
+    <div class="num" id="as-time" style="font-size:28px;font-weight:600">0:00</div>
+    <p class="small muted" style="margin:0">Di qué compraste, cuánto fue y con qué pagaste. Por ejemplo: “gasté 85 mil en el mercado con la tarjeta”.</p>
+    <button class="btn primary block" data-act="as-stop">Listo, enviar</button>
+    <button class="btn block" data-act="as-cancel">Cancelar</button>
+  </div>`);
+  REC.timer = setInterval(() => {
+    const sec = Math.floor((Date.now() - REC.t0) / 1000), el = document.getElementById("as-time");
+    if (el) el.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+    if (sec >= REC_MAX) recFinish();
+  }, 250);
+}
+function recRelease(){
+  clearInterval(REC.timer);
+  try { REC.node && (REC.node.onaudioprocess = null); REC.src && REC.src.disconnect(); REC.node && REC.node.disconnect(); } catch {}
+  REC.stream && REC.stream.getTracks().forEach(t => t.stop());
+  REC.ctx && REC.ctx.close().catch(() => {});
+  const out = { chunks: REC.chunks, rate: REC.rate, secs: (Date.now() - REC.t0) / 1000 };
+  Object.assign(REC, { ctx:null, stream:null, src:null, node:null, chunks:[], timer:null });
+  return out;
+}
+function recCancel(){ recRelease(); }
+function recFinish(){
+  if (!REC.ctx) return;
+  const r = recRelease();
+  if (r.secs < 1 || !r.chunks.length) { $("#sheetRoot").innerHTML = ""; return toast("El audio quedó muy corto. Intenta otra vez."); }
+  asSend({ kind: "audio", mime: "audio/wav", b64: wavBase64(r.chunks, r.rate) });
+}
+function wavBase64(chunks, rate){
+  const len = chunks.reduce((n, c) => n + c.length, 0), all = new Float32Array(len);
+  let o = 0; for (const c of chunks){ all.set(c, o); o += c.length; }
+  const TARGET = 16000, ratio = rate / TARGET, n = Math.floor(len / ratio);
+  const buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (p, t) => { for (let i = 0; i < t.length; i++) v.setUint8(p + i, t.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, TARGET, true); v.setUint32(28, TARGET * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++){
+    const a = Math.floor(i * ratio), b = Math.min(len, Math.floor((i + 1) * ratio)); let sum = 0;
+    for (let j = a; j < b; j++) sum += all[j];
+    const x = Math.max(-1, Math.min(1, b > a ? sum / (b - a) : 0));
+    v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+  }
+  return bytesB64(new Uint8Array(buf));
+}
+function bytesB64(u8){ let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+
+/* Foto: se reduce a 1600 px en JPEG antes de enviarla (las fotos del celular pesan mucho). */
+async function asPhoto(file){
+  openSheet("Leyendo la factura", `<div class="stack" style="align-items:center;text-align:center"><div style="font-size:40px" aria-hidden="true">📷</div><p class="muted">Preparando la foto…</p></div>`);
+  try {
+    const url = URL.createObjectURL(file);
+    const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = url; });
+    const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement("canvas"); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+    asSend({ kind: "imagen", mime: "image/jpeg", b64: c.toDataURL("image/jpeg", 0.82).split(",")[1] });
+  } catch { closeSheet(); toast("No pude abrir la foto. Intenta otra vez."); }
+}
+
+async function asCall(action, body){
+  await ensureToken();
+  let res;
+  try { res = await fetch(`${SB_URL}/functions/v1/hogar-telegram?app=${action}`, { method: "POST", headers: { Authorization: "Bearer " + SYNC.session.access_token, "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
+  catch { throw new Error("Sin conexión. Revisa el internet e intenta otra vez."); }
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(j.error || "Algo falló. Intenta otra vez.");
+  return j;
+}
+async function asSend(payload){
+  const icon = payload.kind === "audio" ? "🎙️" : "📷";
+  openSheet("Asistente", `<div class="stack" style="align-items:center;text-align:center"><div style="font-size:40px" aria-hidden="true">${icon}</div><p class="muted">Entendiendo${payload.kind === "audio" ? " el audio" : " la factura"}…</p></div>`);
+  let r;
+  try { r = await asCall("interpret", payload); }
+  catch (e) { return openSheet("Asistente", `<div class="stack"><div class="card flat">${esc(e.message)}</div><button class="btn primary block" data-act="${payload.kind === "audio" ? "as-rec" : "as-cam"}">Intentar otra vez</button></div>`); }
+  const items = (r.results || []).map(x => x.error
+    ? `<div class="card flat small">⚠️ ${esc(x.error)}</div>`
+    : `<div class="card stack" style="gap:8px"><div style="white-space:pre-line">${esc(x.text)}</div><button class="btn small" data-act="as-undo" data-tid="${esc(x.tid)}">↩️ Deshacer</button></div>`).join("");
+  openSheet("Asistente", `<div class="stack">
+    ${r.transcripcion ? `<p class="small muted" style="margin:0">${icon} “${esc(r.transcripcion)}”</p>` : ""}
+    ${items || `<div class="card flat">${esc(r.pregunta || "No encontré ningún gasto. Intenta otra vez.")}</div>`}
+    <div class="grid2"><button class="btn" data-act="as-rec">🎙️ Otro audio</button><button class="btn" data-act="as-cam">📷 Otra foto</button></div>
+    <input type="file" id="as-file" accept="image/*" capture="environment" hidden>
+    <button class="btn primary block" data-act="close">Listo</button>
+  </div>`);
+  if ((r.results || []).some(x => !x.error)) runSync();
+}
+async function asUndo(btn){
+  btn.disabled = true;
+  try { const r = await asCall("undo", { tid: btn.dataset.tid }); btn.textContent = r.ok ? "Deshecho" : "Ya no estaba"; runSync(); }
+  catch (e) { btn.disabled = false; toast(e.message); }
+}
 
 /* ============ render ============ */
 function render(){
@@ -1034,7 +1165,9 @@ function viewHome(){
   const months6 = [5,4,3,2,1,0].map(i => monthFlows(shiftMonth(curMonth(), -i)));
   const spark = (key, color) => { const vals = months6.map(x => Math.max(0, x[key])); const mx = Math.max(1, ...vals); return `<div class="spark" style="color:${color}" aria-hidden="true">${vals.map((v,i) => `<i style="height:${Math.max(8, v/mx*100)}%;opacity:${i === 5 ? 1 : .45}"></i>`).join("")}</div>`; };
   const delta = (cur, prev, goodUp) => { if (!prev) return ""; const d = (cur - prev) / Math.abs(prev); const up = d >= 0; const good = goodUp ? up : !up; return `<div class="small ${good ? "pos" : "neg"}" style="margin-top:4px">${up ? "↑" : "↓"} ${Math.abs(d*100).toFixed(1).replace(".", ",")}% <span class="muted">vs ${fmtMonthShort(prevKey)}</span></div>`; };
+  if (UI.beta === undefined) betaLoad();
   return header("Nuestro hogar", fmtMonth(curMonth())) + `<div class="stack">
+    ${UI.beta ? assistantCard() : ""}
     <div class="hero">
       <div class="eyebrow">Saldo disponible</div>
       <div class="big num">${money(t.disponible)}</div>
@@ -1213,7 +1346,7 @@ function txnRow(t){
   const cls = t.type === "ingreso" ? "in" : t.type === "gasto" ? "out" : "tr";
   const sign = t.type === "ingreso" ? "+" : t.type === "gasto" ? "−" : "";
   const title = t.type === "transferencia" ? `${acc?.name || "?"} → ${to?.name || "?"}` : (t.note || catName(t.catId));
-  const sub = (t.type === "transferencia" ? (t.note || "Transferencia") : `${t.note ? catName(t.catId) + " · " : ""}${acc?.name || "Sin cuenta"}`) + (t.via === "telegram" ? " · por Telegram" : "");
+  const sub = (t.type === "transferencia" ? (t.note || "Transferencia") : `${t.note ? catName(t.catId) + " · " : ""}${acc?.name || "Sin cuenta"}`) + (t.via === "telegram" ? " · por Telegram" : t.via === "app" ? " · por el asistente" : "");
   return `<button class="item" data-act="edit-txn" data-id="${t.id}"><div class="dot ${cls}">${t.type === "ingreso" ? "↓" : t.type === "gasto" ? "↑" : "⇄"}</div><div class="grow"><div class="t">${esc(title)}</div><div class="s">${esc(sub)}</div></div><div class="amt ${t.type === "ingreso" ? "pos" : ""}">${sign}${money(t.amount)}</div></button>`;
 }
 function catOptions(kind, sel, all){
@@ -1848,6 +1981,7 @@ document.addEventListener("change", e => {
   const map = { "mv-type":"type", "mv-month":"month", "mv-acc":"acc", "mv-cat":"cat" };
   if (map[id]){ UI.f[map[id]] = e.target.value; render(); }
   if (id === "restoreFile" && e.target.files[0]) restore(e.target.files[0]);
+  if (id === "as-file" && e.target.files[0]){ const f = e.target.files[0]; e.target.value = ""; asPhoto(f); }
 });
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && $("#sheetRoot").innerHTML) closeSheet();
@@ -1858,6 +1992,11 @@ document.addEventListener("click", async e => {
   if (act === "sheet-bg" && e.target !== el) return;
   switch (act){
     case "sheet-bg": case "close": closeSheet(); break;
+    case "as-rec": recStart(); break;
+    case "as-stop": recFinish(); break;
+    case "as-cancel": closeSheet(); break;
+    case "as-cam": { const f = document.getElementById("as-file"); if (f) f.click(); break; }
+    case "as-undo": asUndo(el); break;
     case "tab": UI.settings = null; UI.tab = el.dataset.tab; render(); window.scrollTo(0,0); break;
     case "settings": UI.settings = "home"; render(); window.scrollTo(0,0); break;
     case "settings-back": UI.settings = null; render(); break;

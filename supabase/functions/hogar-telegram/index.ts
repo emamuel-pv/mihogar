@@ -207,12 +207,12 @@ function pickAcc(d: Data, id: string | undefined, prefer: "efectivo" | "nocredit
   return accs.find((a) => a.type === "efectivo") || accs.find((a) => a.type !== "credito") || accs[0] || null;
 }
 
-async function apply(uid: string, d: Data, m: Rec): Promise<{ text: string; tid: string } | { error: string }> {
+async function apply(uid: string, d: Data, m: Rec, via = "telegram"): Promise<{ text: string; tid: string } | { error: string }> {
   const amount = Math.round(Number(m.monto) || 0);
   if (amount <= 0) return { error: "No entendí el monto." };
   const date = isDate(m.fecha) && m.fecha <= todayCO() ? m.fecha : todayCO();
   const note = String(m.nota || "").slice(0, 120).trim();
-  const base = { amount, date, note, createdAt: Date.now(), via: "telegram" };
+  const base = { amount, date, note, createdAt: Date.now(), via };
   const when = date === todayCO() ? "hoy" : date;
   const cat = d.cats.find((c) => c.id === m.categoriaId);
 
@@ -430,8 +430,67 @@ async function handle(u: Rec) {
   }
 }
 
+/* ---------- asistente dentro de la app (beta) ----------
+   La app manda una nota de voz (WAV) o la foto de una factura con el token de la sesión de Supabase.
+   Solo responde a cuentas que estén en la tabla hogar_beta. */
+const APP_ORIGINS = ["https://emamuel-pv.github.io", "http://localhost:8766"];
+function cors(req: Request) {
+  const o = req.headers.get("origin") || "";
+  return { "Access-Control-Allow-Origin": APP_ORIGINS.includes(o) ? o : APP_ORIGINS[0], "Access-Control-Allow-Headers": "authorization, content-type, apikey, x-client-info", "Access-Control-Allow-Methods": "POST, OPTIONS", "Vary": "Origin" };
+}
+const json = (req: Request, body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...cors(req), "Content-Type": "application/json; charset=utf-8" } });
+
+async function appRequest(req: Request, action: string) {
+  const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!token) return json(req, { error: "Entra otra vez a tu cuenta." }, 401);
+  const { data: ud, error } = await db.auth.getUser(token);
+  if (error || !ud?.user) return json(req, { error: "Tu sesión venció. Entra otra vez a tu cuenta." }, 401);
+  const uid = ud.user.id;
+  const { data: beta } = await db.from("hogar_beta").select("user_id").eq("user_id", uid).maybeSingle();
+  if (!beta) return json(req, { error: "El asistente todavía está en prueba." }, 403);
+  const body = await req.json().catch(() => ({}));
+
+  if (action === "undo") {
+    if (!body.tid) return json(req, { error: "Falta el movimiento." }, 400);
+    return json(req, { ok: await undo(uid, String(body.tid)) });
+  }
+  if (action !== "interpret") return json(req, { error: "No existe." }, 404);
+
+  const kind: "audio" | "imagen" = body.kind === "imagen" ? "imagen" : "audio";
+  const mime = String(body.mime || "");
+  const okMime = kind === "audio" ? /^audio\/(wav|x-wav|mp3|mpeg|aac|ogg|flac)$/.test(mime) : /^image\/(jpeg|png|webp)$/.test(mime);
+  if (!okMime) return json(req, { error: "Ese archivo no lo puedo leer." }, 400);
+  const b64 = String(body.b64 || "");
+  if (!b64) return json(req, { error: "No llegó nada. Intenta otra vez." }, 400);
+  if (b64.length > 14e6) return json(req, { error: kind === "audio" ? "El audio es muy largo. Graba uno más corto." : "La foto es muy pesada." }, 413);
+
+  const d = await loadData(uid);
+  let r;
+  try { r = await interpret(d, { media: { b64, mime, kind } }); }
+  catch (e) { console.error(e); return json(req, { error: "No pude entenderlo en este momento. Intenta de nuevo en un ratico." }, 502); }
+  const movs = Array.isArray(r.movimientos) ? r.movimientos.slice(0, 10) : [];
+  const results: Rec[] = [];
+  for (const m of movs) {
+    const res = await apply(uid, d, m, "app");
+    results.push("error" in res ? { error: res.error } : { text: res.text, tid: res.tid });
+  }
+  return json(req, {
+    transcripcion: r.transcripcion || "",
+    pregunta: movs.length ? "" : (r.pregunta || "No encontré ningún gasto o ingreso. ¿Cuánto fue y en qué?"),
+    results,
+  });
+}
+
 Deno.serve(async (req) => {
   const url = new URL(req.url);
+  const appAction = url.searchParams.get("app");
+  if (appAction) {
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(req) });
+    if (req.method !== "POST") return json(req, { error: "no" }, 405);
+    try { return await appRequest(req, appAction); }
+    catch (e) { console.error(e); return json(req, { error: "Algo falló guardando eso. Intenta otra vez." }, 500); }
+  }
   if (req.method === "GET") {
     if (url.searchParams.get("setup") === "1") {
       if (!BOT) return new Response("Falta el secreto TELEGRAM_BOT_TOKEN.", { status: 500 });

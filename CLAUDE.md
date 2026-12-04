@@ -23,8 +23,14 @@ Responde siempre en español de Colombia, claro y directo. La usuaria final no e
 - Secretos de la función: `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY` (y opcional `GEMINI_MODEL`). El secreto del webhook se deriva del token. Para conectar el webhook se abre `…/functions/v1/hogar-telegram?setup=1`.
 - El nombre del bot está en la constante `TG_BOT` de `index.html`.
 
+## Asistente dentro de la app (beta)
+
+- Solo lo ven las cuentas que están en la tabla `hogar_beta` (migración `20261204120000_hogar_beta.sql`). Las cuentas se agregan a mano en el SQL Editor; los correos no van en el repositorio.
+- En Inicio aparece la tarjeta "Asistente": graba audio (WAV 16 kHz hecho en el navegador, máx. 90 s) o abre la cámara para la factura (JPEG reducido a 1600 px). No acepta texto.
+- La app llama a la misma función `hogar-telegram` con `?app=interpret` o `?app=undo`, enviando el token de la sesión. La función verifica el token y que la cuenta esté en `hogar_beta`, usa el mismo `interpret()` + `apply()` del bot y guarda con `via: "app"`. Orígenes permitidos (CORS) en `APP_ORIGINS`.
+
 ## Antes de subir cambios
 
 1. Revisa la sintaxis del script (extrae el `<script>` y corre `node --check`). Para la función: `npx deno check supabase/functions/hogar-telegram/index.ts`.
-2. Sube el número de `CACHE` en `sw.js` (ahora `mihogar-v7`).
+2. Sube el número de `CACHE` en `sw.js` (ahora `mihogar-v8`).
 3. Commit y push a `main`. Si cambias la función, vuelve a desplegarla en Supabase.
